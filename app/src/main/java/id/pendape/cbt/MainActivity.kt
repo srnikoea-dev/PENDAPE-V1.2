@@ -26,6 +26,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -48,6 +50,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -106,11 +111,7 @@ fun parseExam(ctx: Context, uri: Uri): Pair<Exam?, String> = try {
         o.optInt("opsi", 4), kunci, Base64.decode(o.getString("pdf"), Base64.DEFAULT)), "")
 } catch (e: Throwable) { Pair(null, e.message ?: "format salah") }
 
-fun parseKunci(s: String): List<String> {
-    val raw = s.uppercase().trim()
-    val parts = if (raw.contains(',') || raw.contains(' ')) raw.split(Regex("[,\\s]+")).filter { it.isNotEmpty() } else raw.map { it.toString() }
-    return parts.map { it.toSortedSet().joinToString("") }
-}
+fun parseKunci(s: String): List<String> = s.uppercase().filter { it in "ABCDE" }.map { it.toString() }
 
 fun examId(e: Exam) = "${e.mapel.trim().lowercase()}|${e.kelas.trim().lowercase()}|${e.token}"
 fun sudahIkut(ctx: Context, e: Exam) = ctx.getSharedPreferences("akses", 0).getStringSet("id", emptySet())!!.contains(examId(e))
@@ -329,16 +330,25 @@ fun PdfView(bytes: ByteArray, modifier: Modifier) {
 }
 
 @Composable
+fun NavBtn(t: String, enabled: Boolean, onClick: () -> Unit) {
+    OutlinedButton(onClick, Modifier.width(46.dp).height(38.dp), enabled = enabled,
+        shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(0.dp)) {
+        Text(t, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 fun ExamScreen(e: Exam, nama: String, kelas: String, onDone: (List<String>) -> Unit) {
     val n = e.kunci.size
     val ans = remember { mutableStateListOf<String>().apply { repeat(n) { add("") } } }
     var cur by remember { mutableIntStateOf(0) }
     var left by remember { mutableIntStateOf(e.durasi * 60) }
     var confirm by remember { mutableStateOf(false) }
+    var showNav by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { while (left > 0) { delay(1000); left-- }; onDone(ans.toList()) }
     BackHandler {}
     val letters = "ABCDE".take(e.opsi.coerceIn(2, 5))
-    val multi = e.kunci[cur].length > 1
+    val pilih = if (ans[cur].isEmpty()) "-" else ans[cur]
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().background(Navy).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -348,23 +358,47 @@ fun ExamScreen(e: Exam, nama: String, kelas: String, onDone: (List<String>) -> U
             Text("%02d:%02d".format(left / 60, left % 60), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }
         PdfView(e.pdf, Modifier.weight(1f).fillMaxWidth())
-        Text("Soal ${cur + 1} dari $n  •  Terjawab ${ans.count { it.isNotEmpty() }}", Modifier.fillMaxWidth().padding(top = 8.dp),
-            textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-        if (multi) Text("Pilih semua jawaban yang benar", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Slate, style = MaterialTheme.typography.bodySmall)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            NavBtn("‹", cur > 0) { cur = (cur - 1).coerceAtLeast(0) }
+            Box(Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(Soft).clickable { showNav = true }, Alignment.Center) {
+                Text("Soal ${cur + 1}/$n  •  Jawaban: $pilih  ▾", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Navy)
+            }
+            NavBtn("›", cur < n - 1) { cur = (cur + 1).coerceAtMost(n - 1) }
+            Button({ confirm = true }, Modifier.height(38.dp), shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Selesai", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp, top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (c in letters) {
-                val sel = ans[cur].contains(c)
-                Button({
-                    ans[cur] = if (multi) { val s = ans[cur].toSortedSet(); if (!s.add(c)) s.remove(c); s.joinToString("") } else c.toString()
-                }, Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp),
+                val sel = ans[cur] == c.toString()
+                Button({ ans[cur] = c.toString() }, Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = if (sel) Navy else Soft, contentColor = if (sel) Color.White else Navy),
-                    contentPadding = PaddingValues(0.dp)) { Text("$c", fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+                    contentPadding = PaddingValues(0.dp)) { Text("$c", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BigBtn("‹ Sebelum", Modifier.weight(1f), true) { if (cur > 0) cur-- }
-            BigBtn("Sesudah ›", Modifier.weight(1f), true) { if (cur < n - 1) cur++ }
-            BigBtn("Selesai", Modifier.weight(1f)) { confirm = true }
+    }
+    if (showNav) Dialog(onDismissRequest = { showNav = false }, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        Surface(shape = RoundedCornerShape(18.dp), color = Color.White) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Navigasi Soal", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                Text("Terjawab ${ans.count { it.isNotEmpty() }} dari $n soal", style = MaterialTheme.typography.bodySmall, color = Slate)
+                Spacer(Modifier.height(10.dp))
+                LazyVerticalGrid(GridCells.Adaptive(60.dp), Modifier.heightIn(max = 380.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(n) { i ->
+                        val a = ans[i]; val done = a.isNotEmpty()
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (done) Navy else Color.White)
+                            .border(if (i == cur) 3.dp else 1.dp, if (i == cur) Color(0xFF3E8E9E) else Slate.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .clickable { cur = i; showNav = false }.padding(vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${i + 1}", fontSize = 12.sp, color = if (done) Color.White.copy(alpha = 0.8f) else Slate)
+                            Text(if (done) a else "–", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = if (done) Color.White else Slate)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton({ showNav = false }, Modifier.align(Alignment.End)) { Text("Tutup", fontWeight = FontWeight.Bold) }
+            }
         }
     }
     if (confirm) AlertDialog(onDismissRequest = {}, title = { Text("Kumpulkan Jawaban?", fontWeight = FontWeight.Bold) },
@@ -463,8 +497,8 @@ fun Guru(onBack: () -> Unit) {
                     Text(if (o == 4) "A – D" else "A – E")
                 }
             }
-            OutlinedTextField(kunci, { kunci = it.uppercase().filter { c -> c in "ABCDE, " } }, label = { Text("Contoh: A,B,AC,D,BDE") }, modifier = Modifier.fillMaxWidth())
-            Text("Pisahkan tiap soal dengan koma. Huruf lebih dari satu (mis. AC) = soal pilihan ganda kompleks. Tanpa koma, tiap huruf dianggap satu soal.",
+            OutlinedTextField(kunci, { kunci = it.uppercase().filter { c -> c in "ABCDE, " } }, label = { Text("Contoh: ABCDABCDE") }, modifier = Modifier.fillMaxWidth())
+            Text("Tulis satu huruf kunci untuk tiap soal secara berurutan, mis. ABCDA (koma atau spasi boleh). Tiap soal hanya satu jawaban benar.",
                 style = MaterialTheme.typography.bodySmall, color = Slate)
             Text("Jumlah soal: ${parsed.size}", fontWeight = FontWeight.SemiBold)
         }
